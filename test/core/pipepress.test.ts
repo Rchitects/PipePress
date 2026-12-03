@@ -2,6 +2,7 @@ import fs from "fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PipePress } from "../../src";
 import net from "net";
+import type { PipeCORSConfig } from "../../src/core/models";
 
 /*** variables ***/
 let port = 0;
@@ -21,6 +22,38 @@ function uploadFile(path: string, filename: string, fileSize: number = 500 * 102
 }
 async function sleep(timeMs: number) {
     return new Promise<void>((res) => setTimeout(res, timeMs));
+}
+function createCorsTestApp(cors: PipeCORSConfig, methods: Array<'GET' | 'POST'> = ['GET']) {
+    const corsApp = new PipePress({ cors });
+    if (methods.includes('GET')) {
+        corsApp.get('/resource', async () => ({ success: true }));
+    }
+    if (methods.includes('POST')) {
+        corsApp.post('/resource', async () => ({ success: true }));
+    }
+    corsApp.build();
+    return corsApp;
+}
+function runCorsStage(
+    app: PipePress,
+    request: { method: 'GET' | 'OPTIONS'; origin?: string; headers?: Record<string, string> }
+) {
+    const responseHeaders = new Map<string, string>();
+    const ctx = {
+        req: {
+            method: request.method,
+            headers: {
+                ...request.headers,
+                ...(request.origin === undefined ? {} : { origin: request.origin })
+            }
+        },
+        res: {
+            setHeader: (name: string, value: string) => responseHeaders.set(name, value)
+        }
+    };
+
+    (app as any)._corsStageHandler(ctx, '/resource');
+    return Object.fromEntries(responseHeaders);
 }
 
 /*** mocking ***/
@@ -149,5 +182,74 @@ describe('PipePress basic functions', () => {
         app2.build();
 
         await expect(() => app2.listen(port)).rejects.toThrowError('EADDRINUSE');
+    });
+});
+
+describe('_corsStageHandler', () => {
+    it('does not set CORS headers when the request origin is not allowed or missing', () => {
+        const corsApp = createCorsTestApp({ origin: 'https://allowed.example' });
+
+        expect(runCorsStage(corsApp, {
+            method: 'GET',
+            origin: 'https://other.example'
+        })).toEqual({});
+        expect(runCorsStage(corsApp, { method: 'GET' })).toEqual({});
+    });
+
+    it('sets origin and exposure headers on regular requests without preflight headers', () => {
+        const corsApp = createCorsTestApp({
+            origin: 'https://allowed.example',
+            credentials: true,
+            exposedHeaders: ['X-Request-Id']
+        });
+
+        expect(runCorsStage(corsApp, {
+            method: 'GET',
+            origin: 'https://allowed.example'
+        })).toEqual({
+            'Access-Control-Allow-Origin': 'https://allowed.example',
+            'Access-Control-Allow-Credentials': 'true',
+            'Access-Control-Expose-Headers': 'X-Request-Id',
+            'Vary': 'Origin'
+        });
+    });
+
+    it('uses configured preflight methods and headers without varying wildcard origins', () => {
+        const corsApp = createCorsTestApp({
+            origin: '*',
+            methods: ['GET', 'POST'],
+            allowedHeaders: ['X-Token'],
+            maxAge: 120
+        });
+
+        expect(runCorsStage(corsApp, {
+            method: 'OPTIONS',
+            origin: 'https://client.example'
+        })).toEqual({
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, POST',
+            'Access-Control-Allow-Headers': 'X-Token',
+            'Access-Control-Max-Age': '120'
+        });
+    });
+
+    it('reflects requested preflight headers and varies by origin, request headers and method', () => {
+        const corsApp = createCorsTestApp({
+            origin: /^https:\/\/client\.example$/,
+            allowedHeaders: [],
+            maxAge: 300
+        }, ['GET', 'POST']);
+
+        expect(runCorsStage(corsApp, {
+            method: 'OPTIONS',
+            origin: 'https://client.example',
+            headers: { 'access-control-request-headers': 'X-Token, Content-Type' }
+        })).toEqual({
+            'Access-Control-Allow-Origin': 'https://client.example',
+            'Access-Control-Allow-Methods': 'GET, OPTIONS, POST',
+            'Access-Control-Allow-Headers': 'X-Token, Content-Type',
+            'Access-Control-Max-Age': '300',
+            'Vary': 'Origin, Access-Control-Request-Headers, Access-Control-Request-Method'
+        });
     });
 });
