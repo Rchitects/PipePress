@@ -15,6 +15,12 @@ import { isPipeResponse, pipeResponse, setCookie } from "./utils.js";
 type RouteStore = {
     pattern: string
 }
+type CORSCompiled = {
+    methods: string;
+    allowedHeaders: string;
+    exposedHeader: string;
+    maxAge: string;
+}
 
 /*** definitions ***/
 const DEFAULT_CONFIG: PipePressConfig = {
@@ -28,6 +34,20 @@ const DEFAULT_CORS_CONFIG: Required<Omit<PipeCORSConfig, 'methods'>> = {
     exposedHeaders: [],
     maxAge: 600
 }
+/* CORS vary */
+const CORS_VARY_ORIGIN = 0x1;
+const CORS_VARY_REQ_HEADERS = 0x2;
+const CORS_VARY_REQ_METHOD = 0x4;
+const CORS_VARY_VALUES: readonly (string | undefined)[] = [
+    undefined,
+    'Origin',
+    'Access-Control-Request-Headers',
+    'Origin, Access-Control-Request-Headers',
+    'Access-Control-Request-Method',
+    'Origin, Access-Control-Request-Method',
+    'Access-Control-Request-Headers, Access-Control-Request-Method',
+    'Origin, Access-Control-Request-Headers, Access-Control-Request-Method',
+];
 
 /*** class ***/
 export class PipePress<GlobalState extends object = EmptyState> extends Router<GlobalState, PipePressEvents> {
@@ -37,7 +57,8 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
     private _server: http.Server | undefined;
     private _notFoundCustom: AnyPipeStage | undefined;
     private _pipePressConfig: PipePressConfig;
-    private _allowedMethods: Record<string, Set<HTTPMethod>> = {};
+    #allowedMethods: Map<string, string> = new Map();
+    #corsGlobal: CORSCompiled | undefined;
 
     constructor(options: PipePressConfig = {}) {
         super({ ...options });
@@ -46,6 +67,7 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
             ignoreDuplicateSlashes: true
         });
         /* merge configs */
+        // TODO: optimize CORS: config and parameters are stored. can be reduce to one object
         this._pipePressConfig = { ...DEFAULT_CONFIG, ...options };
         if (this._pipePressConfig.cors) {
             this._pipePressConfig.cors = { ...DEFAULT_CORS_CONFIG, ...this._pipePressConfig.cors };
@@ -60,7 +82,7 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
         super.use(stage);
         return this as unknown as PipePress<Simplify<GlobalState & State>>;
     }
-    
+
     build() {
         if (this._build) throw new Error('build() was already called');
 
@@ -68,21 +90,39 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
 
         /* generate CORS data */
         if (this._pipePressConfig.cors) {
+            /* generate global CORS parameter */
+            this.#corsGlobal = {
+                allowedHeaders: this._pipePressConfig.cors.allowedHeaders?.join(', ') ?? '',
+                exposedHeader: this._pipePressConfig.cors.exposedHeaders?.join(', ') ?? '',
+                methods: this._pipePressConfig.cors.methods?.join(', ') ?? '',
+                maxAge: String(this._pipePressConfig.cors.maxAge)
+            }
+
             /* create map for all paths and their allowed methods */
+            const allowedMethods: Record<string, Set<HTTPMethod>> = {};
             for (const route of allRoutes) {
-                if (!this._allowedMethods[route.path]) {
-                    this._allowedMethods[route.path] = new Set();
-                }
-                this._allowedMethods[route.path].add(route.method);
+                allowedMethods[route.path] ??= new Set();
+                allowedMethods[route.path].add(route.method);
                 /* add OPTIONS method if preflight is auto */
                 if (this._pipePressConfig.cors.preflight === 'auto') {
-                    this._allowedMethods[route.path].add('OPTIONS');
+                    allowedMethods[route.path].add('OPTIONS');
+                }
+            }
+
+            /* generate compiled variant of methods */
+            if (this.#corsGlobal.methods.length == 0) {
+                /* its only needed if the global settings is not present == string '' */
+                for (const [path, methods] of Object.entries(allowedMethods)) {
+                    const list = Array.from(methods);
+                    if (list.length > 0) {
+                        this.#allowedMethods.set(path, list.join(', '));
+                    }
                 }
             }
 
             /* generate OPTIONS routes for all paths */
             if (this._pipePressConfig.cors.preflight === 'auto') {
-                for (const [path, methods] of Object.entries(this._allowedMethods)) {
+                for (const path of Object.keys(allowedMethods)) {
                     allRoutes.push({
                         method: 'OPTIONS',
                         path: path,
@@ -430,44 +470,66 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
         }
     }
     private _corsStageHandler(ctx: PipeContext<any, any>, path: string) {
-        const cors = this._pipePressConfig.cors as Required<PipeCORSConfig>;
+        const corsConfig = this._pipePressConfig.cors as Required<PipeCORSConfig>;
+        const corsParamter = this.#corsGlobal as CORSCompiled;
         const reqOrigin = ctx.req.headers.origin;
+        const isPreflight = ctx.req.method === 'OPTIONS';
 
         /* ORIGIN */
-        const resOrigin = this._resolveOrigin(reqOrigin, cors, ctx);
+        const resOrigin = this._resolveOrigin(reqOrigin, corsConfig, ctx);
         if (!resOrigin) return;  // not allowed origin -> do not set CORS headers
         ctx.res.setHeader('Access-Control-Allow-Origin', resOrigin);
-        if (resOrigin !== '*') {
-            /* cache has to checked per origin */
-            ctx.res.setHeader('Vary', 'Origin');
-        }
 
         /* CREDENTILAS */
-        if (cors.credentials) {
+        if (corsConfig.credentials) {
             ctx.res.setHeader('Access-Control-Allow-Credentials', 'true');
         }
 
-        /* METHODS */
-        const allowedMethods = cors.methods ?? Array.from(this._allowedMethods[path] ?? []);
-        if (allowedMethods.length > 0) {
-            ctx.res.setHeader('Access-Control-Allow-Methods', allowedMethods.join(', '));
-        }
-
-        /* HEADERS */
-        if (cors.allowedHeaders.length > 0) {
-            ctx.res.setHeader('Access-Control-Allow-Headers', cors.allowedHeaders.join(', '));
-        }
-
         /* EXPOSE */
-        if (cors.exposedHeaders.length > 0) {
-            ctx.res.setHeader('Access-Control-Expose-Headers', cors.exposedHeaders.join(', '));
+        if (corsParamter.exposedHeader.length > 0) {
+            ctx.res.setHeader('Access-Control-Expose-Headers', corsParamter.exposedHeader);
         }
 
-        /* MAX-AGE only for preflight */
-        if (ctx.req.method === 'OPTIONS') {
-            ctx.res.setHeader('Access-Control-Max-Age', String(cors.maxAge));
+        /* INIT VARY */
+        let vary = resOrigin === '*' ? 0 : CORS_VARY_ORIGIN;
+
+        /* PREFLIGHT-ONLY HEADERS */
+        if (isPreflight) {
+            /* METHODS */
+            let allowedMethods: string;
+            if (corsParamter.methods.length > 0) {
+                allowedMethods = corsParamter.methods;
+            }
+            else {
+                vary |= CORS_VARY_REQ_METHOD;
+                allowedMethods = this.#allowedMethods.get(path) ?? '';
+            }
+            if (allowedMethods.length > 0) {
+                ctx.res.setHeader('Access-Control-Allow-Methods', allowedMethods);
+            }
+
+
+            /* HEADERS: list or reflect request headers */
+            if (corsParamter.allowedHeaders.length > 0) {
+                ctx.res.setHeader('Access-Control-Allow-Headers', corsParamter.allowedHeaders);
+            }
+            else {
+                const requested = ctx.req.headers['access-control-request-headers'];
+                if (requested) {
+                    ctx.res.setHeader('Access-Control-Allow-Headers', requested);
+                    vary |= CORS_VARY_REQ_HEADERS;
+                }
+            }
+
+            /* MAX-AGE */
+            ctx.res.setHeader('Access-Control-Max-Age', corsParamter.maxAge);
         }
+
+        /* VARY */
+        const varyVal = CORS_VARY_VALUES[vary];
+        if (varyVal) ctx.res.setHeader('Vary', varyVal);
     }
+
     private _resolveOrigin(requestOrigin: string | undefined, cors: Required<PipeCORSConfig>, ctx: PipeContext<any, any>): string | null {
         const { origin } = cors;
 
