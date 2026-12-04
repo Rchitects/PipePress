@@ -30,7 +30,7 @@ const DEFAULT_CORS_CONFIG: Required<Omit<PipeCORSConfig, 'methods'>> = {
     preflight: 'auto',
     origin: '*',
     credentials: false,
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: [],
     exposedHeaders: [],
     maxAge: 600
 }
