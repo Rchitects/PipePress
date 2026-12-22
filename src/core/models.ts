@@ -213,7 +213,7 @@ export const HTTPStatus = {
 } as const;
 export type HTTPStatus = typeof HTTPStatus[keyof typeof HTTPStatus];
 
-export type HTTPContentType =
+export type KnownHTTPContentType =
     | 'application/json'
     | 'text/plain'
     | 'application/x-www-form-urlencoded'
@@ -221,6 +221,7 @@ export type HTTPContentType =
     | 'image/gif'
     | 'image/jpeg'
     | 'image/png';
+export type HTTPContentType = KnownHTTPContentType | (string & {});
 export type stringyfy<T> = (data: T) => string;
 /*** cookie types ***/
 export type InferCookies<T> =
