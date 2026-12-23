@@ -79,7 +79,7 @@ export function pipeDownload<Body extends string | Buffer>(
         'Cache-Control': options.cache ? 'private, max-age=3600' : 'no-store',
     }
     if (size !== undefined) {
-        headers['Contennt-Length'] = String(size);
+        headers['Content-Length'] = String(size);
     }
 
     /* create response */
