@@ -18,6 +18,7 @@ import {
     UnauthorizedPipeErr,
     ValidationPipeErr,
     PipeStage,
+    pipeDownload,
 } from "../dist";
 import dt from "../dist/core/datatypes";
 
@@ -227,6 +228,14 @@ function createDemoApp() {
         message: dt.String(),
         path: dt.String(),
     }));
+
+    // download
+    const downloads = new Router();
+    downloads.get('/csv', async (ctx) => {
+        const csv = 'ID;Name\n1;Peter\n2;Frank\n';
+        return pipeDownload(csv, 'data.csv');
+    });
+    app.mount('/downloads', downloads);
 
     return app;
 }

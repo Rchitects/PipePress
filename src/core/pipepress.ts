@@ -351,7 +351,9 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
         return ctx;
     }
     private _sendResponse<Body>(ctx: PipeContext<any, any>, result: PipeResponse<Body>) {
+        /* catch already sent */
         if (ctx.res.headersSent) return;
+
         /* set status */
         ctx.res.statusCode = result.status;
 
@@ -361,6 +363,7 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
                 ctx.res.setHeader(head, val);
             }
         }
+
         /* set terminate header */
         if (result.terminate) {
             ctx.res.setHeader('Connection', 'close');
@@ -373,33 +376,47 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
             }
         }
 
-        /* check for content type */
-        const contentType: HTTPContentType = result.contentType || 'application/json';
-
-        /* create data */
-        let body: string | Buffer;
+        /* catch 204 */
         if (result.status === HTTPStatus.NO_CONTENT) {
             return ctx.res.end();
         }
-        else if (contentType !== 'application/json') {
-            ctx.res.setHeader('Content-Type', contentType);
-            // TODO: check if string or Buffer
-            body = (result.body as string | Buffer | undefined) ?? '';
-        }
-        else {
-            /* TODO: allow other content types */
-            ctx.res.setHeader('Content-Type', 'application/json');
-            body = result.serializer ? result.serializer(result.body!) : JSON.stringify(result.body);
-        }
-        /* send body / responst */
-        ctx.res.end(body);
 
-        /* wait for finish to terminate if requested */
+        /* get media type from content type and set header */
+        const contentType: HTTPContentType = result.contentType || 'application/json';
+        const mediaType: HTTPContentType = contentType.split(';')[0].trim().toLowerCase() as HTTPContentType;
+        ctx.res.setHeader('Content-Type', contentType);
+
+        /* register terminate hanlder */
         if (result.terminate) {
             const onDone = () => ctx.req.destroy();
             ctx.res.once('finish', onDone);
             ctx.res.once('close', onDone);
         }
+
+        /* create data */
+        const body = result.body as unknown;
+
+        /* TODO: handle streams */
+
+        /* catch pure body */
+        if (typeof body === 'string' || Buffer.isBuffer(body)) {
+            return ctx.res.end(body);
+        }
+
+        /* catch empty body */
+        if (body === undefined || body === null) {
+            return ctx.res.end();
+        }
+
+        /* catch not allowed body type */
+        if (mediaType !== 'application/json') {
+            throw new Error(`ContentType ${contentType} does not allow body as object`);
+        }
+
+        /* JSON type and object body */
+        return ctx.res.end(
+            result.serializer ? result.serializer(result.body!) : JSON.stringify(result.body)
+        );
     }
     private _handleError(e: unknown, ctx: PipeContext<any, any>) {
         // TODO: add custome error handler?
