@@ -1,6 +1,6 @@
 /*** imports ***/
 import { IncomingMessage, ServerResponse } from "http";
-import { HTTPContentType, HTTPStatus, PipeResponse, SetCookieOptions } from "./models.js";
+import { DownloadOptions, HTTPContentType, HTTPStatus, MIME_TYPES, PipeResponse, SetCookieOptions } from "./models.js";
 
 /*** functions ***/
 export function isContentType(source: string, ofType: HTTPContentType): boolean {
@@ -46,6 +46,49 @@ export function redirect(location: string, status: 301 | 302 | 303 | 307 | 308 =
 }
 export function isArray<T>(val: T | T[]): val is T[] {
     return Array.isArray(val);
+}
+/**
+ * 
+ * DOWNLOAD
+ */
+function contentDisposition(filename: string): string {
+    const ascii = filename.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_");
+    const utf8 = encodeURIComponent(filename).replace(
+        /['()*]/g,
+        (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase()
+    );
+    return `attachment; filename="${ascii}"; filename*=UTF-8''${utf8}`;
+}
+export function pipeDownload<Body extends string | Buffer>(
+    body: Body,
+    fileName: string,
+    options: DownloadOptions = {}
+): PipeResponse<Body> {
+    /* get extenstion */
+    const ext = fileName.includes('.') ? fileName.split('.').pop()!.toLowerCase() : '';
+
+    /* get size */
+    const size = typeof body === 'string' || Buffer.isBuffer(body)
+        ? Buffer.byteLength(body)
+        : undefined;
+
+    /* create headers */
+    const headers: Record<string, string> = {
+        'Content-Disposition': contentDisposition(fileName),
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': options.cache ? 'private, max-age=3600' : 'no-store',
+    }
+    if (size !== undefined) {
+        headers['Contennt-Length'] = String(size);
+    }
+
+    /* create response */
+    return pipeResponse({
+        status: HTTPStatus.OK,
+        body,
+        contentType: options.contentType ?? MIME_TYPES[ext] ?? 'application/octet-stream',
+        headers
+    });
 }
 
 /**

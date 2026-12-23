@@ -294,6 +294,18 @@ export type CorsOriging =
     | '*'
     | string
     | RegExp;
+/*** download ***/
+export const MIME_TYPES: Record<string, string> = {
+    csv: 'text/csv; charset=utf-8',
+    json: 'application/json; charset=utf-8',
+    txt: 'text/plain; charset=utf-8',
+    pdf: 'application/pdf',
+    zip: 'application/zip',
+}
+export type DownloadOptions = {
+    contentType?: HTTPContentType,
+    cache?: boolean
+}
 
 /***
  * any types
