@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Readable } from "stream";
 import {
     HTTPStatus,
     PipePress,
@@ -105,6 +106,9 @@ describe("pipeDownload integration", () => {
         app.get("/download-text", async () => pipeDownload("héllo", "héllo.txt"));
         app.get("/download-buffer", async () => pipeDownload(Buffer.from([0, 1, 2, 3]), "bytes.bin"));
         app.get("/download-cache", async () => pipeDownload("data", "data.csv", { cache: true }));
+        app.get("/download-stream", async () =>
+            Readable.from(["first ", "second ", Buffer.from("chunk")])
+        );
         app.build();
     });
 
@@ -131,6 +135,14 @@ describe("pipeDownload integration", () => {
         expect(response.raw()).toEqual(Buffer.from([0, 1, 2, 3]));
         expect(response.headers["content-type"]).toBe("application/octet-stream");
         expect(response.headers["content-length"]).toBe("4");
+    });
+
+    it("streams readable data unchanged", async () => {
+        const response = await app.inject({ method: "GET", url: "/download-stream" });
+
+        expect(response.statusCode).toBe(200);
+        expect(response.raw()).toEqual(Buffer.from("first second chunk"));
+        expect(response.headers["content-type"]).toBe("application/octet-stream");
     });
 
     it("applies cache options in real responses", async () => {
