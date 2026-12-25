@@ -10,6 +10,7 @@ import { InternalPipeErr, PipeError, RouteNotFoundPipeErr } from "./error.js";
 import { AnyPipeStage, EmptyState, HTTPContentType, HTTPMethod, HTTPStatus, ParamsType, PipeContext, PipeCORSConfig, PipePressConfig, PipePressEvents, PipePressInjectOptions, PipePressInjectResponse, PipeResponse, PipeStage, PipeStageHandler, Simplify } from "./models.js";
 import { Router } from "./router.js";
 import { isPipeResponse, pipeResponse, setCookie } from "./utils.js";
+import { Readable } from "stream";
 
 /*** types ***/
 type RouteStore = {
@@ -153,7 +154,11 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
 
                             if (stageRes) {
                                 /* if stage returned something stop pipeline with response */
-                                return this._sendResponse(ctx, stageRes);
+                                const sent = this._sendResponse(ctx, stageRes);
+
+                                /* in-case of streams response is async */
+                                if (sent) await sent;
+                                return;
                             }
                         }
                     }
@@ -161,23 +166,36 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
                     /* main handler */
                     const mainRes = await route.handler(ctx, state);
 
+                    /* create response depending on main handler result */
+                    let stageResult: PipeResponse<any>;
                     if (isPipeResponse(mainRes)) {
-                        this._sendResponse(ctx, mainRes);
+                        stageResult = mainRes;
+                    }
+                    else if (mainRes instanceof Readable) {
+                        /* stream response */
+                        stageResult = pipeResponse({
+                            status: HTTPStatus.OK,
+                            body: mainRes,
+                            contentType: route.contentType ?? 'application/octet-stream'
+                        });
                     }
                     else if (mainRes) {
                         /* create a valid OK response */
-                        this._sendResponse(ctx, pipeResponse({
+                        stageResult = pipeResponse({
                             status: HTTPStatus.OK,
                             body: mainRes,
                             serializer: route.serializer,
-                            contentType: route.contentType,
-                            // headers: ?? TODO
-                        }))
+                            contentType: route.contentType
+                        });
                     }
                     else {
                         /* route is a no content response */
-                        this._sendResponse(ctx, pipeResponse({ status: HTTPStatus.NO_CONTENT }));
+                        stageResult = pipeResponse({ status: HTTPStatus.NO_CONTENT });
                     }
+
+                    /* send out */
+                    const sent = this._sendResponse(ctx, stageResult);
+                    if (sent) await sent;  /* in-case of streams send is async */
                 }
                 catch (e) {
                     this._handleError(e, ctx);
@@ -350,7 +368,7 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
         };
         return ctx;
     }
-    private _sendResponse<Body>(ctx: PipeContext<any, any>, result: PipeResponse<Body>) {
+    private _sendResponse<Body>(ctx: PipeContext<any, any>, result: PipeResponse<Body>): void | Promise<void> {
         /* catch already sent */
         if (ctx.res.headersSent) return;
 
@@ -378,13 +396,12 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
 
         /* catch 204 */
         if (result.status === HTTPStatus.NO_CONTENT) {
-            return ctx.res.end();
+            ctx.res.end();
+            return;
         }
 
-        /* get media type from content type and set header */
-        const contentType: HTTPContentType = result.contentType || 'application/json';
-        const mediaType: HTTPContentType = contentType.split(';')[0].trim().toLowerCase() as HTTPContentType;
-        ctx.res.setHeader('Content-Type', contentType);
+        /* get and set content type */
+        ctx.res.setHeader('Content-Type', result.contentType || 'application/json');
 
         /* register terminate hanlder */
         if (result.terminate) {
@@ -396,42 +413,57 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
         /* create data */
         const body = result.body as unknown;
 
-        /* TODO: handle streams */
+        /* handle streams */
+        if (body instanceof Readable) {
+            return this.#pipeStream(ctx, body);
+        }
 
         /* catch pure body */
         if (typeof body === 'string' || Buffer.isBuffer(body)) {
-            return ctx.res.end(body);
+            ctx.res.end(body);
+            return;
         }
 
         /* catch empty body */
         if (body === undefined || body === null) {
-            return ctx.res.end();
+            ctx.res.end();
+            return;
         }
 
-        /* catch not allowed body type */
-        if (mediaType !== 'application/json') {
-            throw new Error(`ContentType ${contentType} does not allow body as object`);
-        }
-
-        /* JSON type and object body */
-        return ctx.res.end(
-            result.serializer ? result.serializer(result.body!) : JSON.stringify(result.body)
+        /* always consider data as JSON now */
+        ctx.res.end(
+            result.serializer
+                ? result.serializer(body as Body)
+                : JSON.stringify(body)
         );
     }
-    private _handleError(e: unknown, ctx: PipeContext<any, any>) {
-        // TODO: add custome error handler?
+    private _handleError(e: unknown, ctx: PipeContext<any, any>): void {
+        /* catch already sent streams */
+        if (ctx.res.destroyed || ctx.res.writableEnded) return;
+
+        /* catch if header was sent */
+        if (ctx.res.headersSent) {
+            ctx.res.destroy();
+            return;
+        }
+
+        /* acutal handle the error */
         try {
-            if (e instanceof PipeError) {
-                this._sendResponse(ctx, e.toPipeResponse());
-            }
-            else if (e instanceof Error) {
-                const err = new InternalPipeErr(e);
-                this._sendResponse(ctx, err.toPipeResponse());
-            }
-            else {
-                const err = new InternalPipeErr(new Error(e?.toString() || 'Unknown error'));
-                this._sendResponse(ctx, err.toPipeResponse());
-            }
+            /* remove headers from maybe failed handlers */
+            ctx.res.removeHeader('Content-Disposition');
+            ctx.res.removeHeader('Content-Length');
+            ctx.res.removeHeader('Content-Encoding');
+
+            /* create response */
+            const pipeRes =
+                e instanceof PipeError
+                    ? e.toPipeResponse()
+                    : e instanceof Error
+                        ? new InternalPipeErr(e).toPipeResponse()
+                        : new InternalPipeErr(new Error(e?.toString() || 'Unknown error')).toPipeResponse();
+
+            /* send response */
+            this._sendResponse(ctx, pipeRes);
         }
         catch (e) {
             /* double failer emit error */
@@ -563,5 +595,25 @@ export class PipePress<GlobalState extends object = EmptyState> extends Router<G
         }
 
         return null;
+    }
+
+    async #pipeStream(ctx: PipeContext<any, any>, data: Readable): Promise<void> {
+        try {
+            await new Promise<void>((res, rej) => {
+                data.once('error', rej);
+                ctx.res.once('error', rej);
+                ctx.res.once('finish', () => res());
+                ctx.res.once('close', () => {
+                    // client disconnected
+                    data.destroy();
+                    res();
+                });
+                data.pipe(ctx.res);
+            });
+        } catch (err) {
+            /* destroy data stream and throw error */
+            data.destroy();
+            throw err;
+        }
     }
 }

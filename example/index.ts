@@ -1,4 +1,5 @@
 /*** imports (compiled) ***/
+import { Readable } from "node:stream";
 import {
     BadRequestPipeErr,
     basicHTTPLogger,
@@ -235,6 +236,10 @@ function createDemoApp() {
         const csv = 'ID;Name\n1;Peter\n2;Frank\n';
         return pipeDownload(csv, 'data.csv');
     });
+
+    downloads.get('/stream', async (ctx) => {
+        
+    })
     app.mount('/downloads', downloads);
 
     return app;
