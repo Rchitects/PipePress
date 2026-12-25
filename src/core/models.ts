@@ -220,7 +220,8 @@ export type KnownHTTPContentType =
     | 'multipart/form-data'
     | 'image/gif'
     | 'image/jpeg'
-    | 'image/png';
+    | 'image/png'
+    | 'application/octet-stream';
 export type HTTPContentType = KnownHTTPContentType | (string & {});
 export type stringyfy<T> = (data: T) => string;
 /*** cookie types ***/
