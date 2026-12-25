@@ -5,12 +5,8 @@
 PipePress is a high-performance, Express-inspired Node.js web framework that replaces traditional middleware call stacks with precompiled request pipelines. It is designed for fast routing, modular stage composition, schema-based validation, and compact response serialization.
 
 [![Test and Build](https://github.com/Rchitects/PipePress/actions/workflows/test_build.yml/badge.svg)](https://github.com/Rchitects/PipePress/actions/workflows/test_build.yml)
-![Status](https://img.shields.io/badge/status-beta-yellow)
-<!-- When package is available uncomment this
-[![npm beta version](https://img.shields.io/npm/v/@rchitects/pipepress/beta)](https://www.npmjs.com/package/@rchitects/pipepress/v/beta)
--->
+[![npm latest version](https://img.shields.io/npm/v/@rchitects/pipepress/latest)](https://www.npmjs.com/package/@rchitects/pipepress/v/latest)
 
-> ⚠️ **Beta:** PipePress is currently in beta phase
 
 ## Highlights
 - ⚡ Precompiled route pipelines for minimal dispatch overhead
@@ -19,7 +15,9 @@ PipePress is a high-performance, Express-inspired Node.js web framework that rep
 - 🍪 Cookie handling with parsed request cookies and response `Set-Cookie` support
 - 🧠 TypeScript-friendly schema validation with `datatypes`
 - 🚀 Fast JSON serialization via `fast-json-stringify`
+- 🧾 **JSON First!** Unless a different content type or body format is specified, PipePress serializes the response body as JSON
 - 🌐 Automatic CORS preflight support
+- 📥 Download and streaming response helpers
 - 🔍 Built-in helper stages: `basicHTTPLogger`, `rateLimiter`
 - 🧪 Inject testing support via `app.inject()`
 
@@ -34,6 +32,8 @@ PipePress is a high-performance, Express-inspired Node.js web framework that rep
 - [Schema validation](#schema-validation)
   - [Literal types](#literal-types)
 - [Response handling](#response-handling)
+  - [Download responses](#download-responses)
+  - [Streaming responses](#streaming-responses)
   - [Cookie helpers](#cookie-helpers)
 - [Error handling](#error-handling)
 - [CORS support](#cors-support)
@@ -203,6 +203,47 @@ return pipeResponse({
 });
 ```
 
+### Download responses
+
+Use `pipeDownload()` to send a string or `Buffer` as a file. PipePress derives the content type from the filename extension and sets download headers automatically.
+
+```ts
+import { pipeDownload } from "@rchitects/pipepress";
+
+router.get('/report.csv', async () => {
+  return pipeDownload('ID,Name\n1,Peter\n', 'report.csv');
+});
+```
+
+For a custom media type or cache behavior, pass download options:
+
+```ts
+return pipeDownload(buffer, 'report.bin', {
+  contentType: 'application/vnd.example',
+  cache: true,
+});
+```
+
+### Streaming responses
+
+Route handlers may return a Node.js `Readable` stream directly. PipePress streams the response body and closes it when the client disconnects.
+
+```ts
+import { Readable } from 'node:stream';
+
+router.get('/events', async () => {
+  return Readable.from(['first\n', 'second\n']);
+});
+```
+
+Set `contentType` in the route options to use a type other than `application/octet-stream`:
+
+```ts
+router.get('/events', { contentType: 'text/plain' }, async () => {
+  return Readable.from(['first\n', 'second\n']);
+});
+```
+
 ### Cookie helpers
 
 In addition to returning cookies via `pipeResponse`, PipePress exposes helper functions to manipulate `Set-Cookie` headers directly on the outgoing response.
@@ -240,6 +281,23 @@ const app = new PipePress({ cors: { preflight: 'auto' } });
 ```
 
 This enables `OPTIONS` preflight routes automatically and sets common CORS response headers.
+
+By default, CORS allows all origins, does not allow credentials, reflects requested preflight headers, exposes no response headers, and caches preflight responses for 600 seconds. Configure the behavior explicitly when needed:
+
+```ts
+const app = new PipePress({
+  cors: {
+    preflight: 'auto',
+    origin: 'https://example.com',
+    credentials: true,
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    exposedHeaders: ['X-Request-Id'],
+    maxAge: 3600,
+  },
+});
+```
+
+`credentials: true` cannot be combined with `origin: '*'`.
 
 ## Built-in stages
 
@@ -316,11 +374,9 @@ Useful demo endpoints include:
 ## Future work
 
 Planned improvements and known limitations:
-- add a global custom error handler API
 - extend route methods to support `HEAD`, `OPTIONS`, and other HTTP verbs explicitly
 - add Express-compatible middleware adapters
-- support streaming request bodies instead of buffering all payloads in memory
-- make CORS origin/headers configuration more flexible
+- support streaming request bodies instead of buffering multipart uploads and other payloads in memory
 - add more integration and unit tests for edge cases
 - add websocket support
 
